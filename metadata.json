@@ -1,0 +1,10 @@
+{
+  "name": "Remix AkustikLab — Pengenalan Suara Mesin Berputar",
+  "description": "Dashboard instrumen akustik berbasis Web Audio API untuk analisis sinyal (FFT, Spectral Rolloff), klasifikasi Random Forest subset mesin UrbanSound8K, dan pencatatan ke Google Sheets.",
+  "requestFramePermissions": [
+    "microphone"
+  ],
+  "majorCapabilities": [
+    "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"
+  ]
+}
