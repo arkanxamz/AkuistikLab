@@ -1,6 +1,7 @@
 import {
   getClassMeta,
   MACHINE_CLASSES,
+  normalizeMachineClass,
   type HistoryRecord,
   type MachineClass,
 } from '../types/acoustic';
@@ -50,7 +51,10 @@ export function computeDashboardSummary(
   const dailyMap = new Map<string, { count: number; rolloffSum: number }>();
   const classCounts = new Map<string, number>();
 
-  const seedClasses = activeClasses && activeClasses.length > 0 ? activeClasses : [...MACHINE_CLASSES];
+  const seedClasses =
+    activeClasses && activeClasses.length > 0
+      ? activeClasses.map(normalizeMachineClass)
+      : [...MACHINE_CLASSES];
   for (const cls of seedClasses) classCounts.set(cls, 0);
 
   for (const r of records) {
@@ -68,7 +72,8 @@ export function computeDashboardSummary(
     curr.rolloffSum += r.spectral_rolloff_hz;
     dailyMap.set(dateKey, curr);
 
-    classCounts.set(r.predicted_class, (classCounts.get(r.predicted_class) ?? 0) + 1);
+    const normalizedClass = normalizeMachineClass(r.predicted_class);
+    classCounts.set(normalizedClass, (classCounts.get(normalizedClass) ?? 0) + 1);
   }
 
   const sortedDates = Array.from(dailyMap.keys()).sort((a, b) => a.localeCompare(b)).slice(-7);
@@ -110,7 +115,7 @@ export function computeDashboardSummary(
 }
 
 /**
- * Generates deterministic initial laboratory logs using the real 32-feature DSP + Random Forest pipeline
+ * Generates deterministic initial laboratory logs using the real 48-feature DSP + Random Forest pipeline
  * so the Dashboard opens with authentic spectral records ready for inspection and Sheets sync.
  */
 export function buildInitialSeedHistory(model: RandomForestClassifier, now: Date = new Date()): HistoryRecord[] {
@@ -203,7 +208,7 @@ export function buildInitialSeedHistory(model: RandomForestClassifier, now: Date
       synced: false,
     },
     {
-      cls: 'ambient_urban',
+      cls: 'non_mesin',
       daysAgo: 0,
       hour: 8,
       minute: 45,
@@ -239,6 +244,7 @@ export function buildInitialSeedHistory(model: RandomForestClassifier, now: Date
       now: dt,
     });
     rec.syncStatus = spec.synced ? 'synced' : 'local';
+    rec.isSeed = true;
     records.push(rec);
   }
 

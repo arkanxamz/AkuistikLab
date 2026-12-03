@@ -16,6 +16,7 @@ import {
 import {
   getClassMeta,
   MACHINE_CLASSES,
+  normalizeMachineClass,
   type HistoryRecord,
   type SheetsConfig,
 } from '../types/acoustic';
@@ -57,7 +58,7 @@ export function HistorySyncTab({
   const availableClasses = useMemo(() => {
     const set = new Set<string>(MACHINE_CLASSES);
     for (const r of records) {
-      if (r.predicted_class) set.add(r.predicted_class);
+      if (r.predicted_class) set.add(normalizeMachineClass(r.predicted_class));
     }
     return Array.from(set);
   }, [records]);
@@ -79,12 +80,13 @@ export function HistorySyncTab({
   const filteredRecords = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
     return records.filter((r) => {
-      if (classFilter !== 'all' && r.predicted_class !== classFilter) return false;
+      const normClass = normalizeMachineClass(r.predicted_class);
+      if (classFilter !== 'all' && normClass !== classFilter) return false;
       if (!q) return true;
       return (
         r.test_id.toLowerCase().includes(q) ||
         r.source_name.toLowerCase().includes(q) ||
-        r.predicted_class.toLowerCase().includes(q) ||
+        normClass.toLowerCase().includes(q) ||
         r.notes.toLowerCase().includes(q)
       );
     });
@@ -192,7 +194,7 @@ export function HistorySyncTab({
               Semua ({records.length})
             </button>
             {availableClasses.map((cls) => {
-              const count = records.filter((r) => r.predicted_class === cls).length;
+              const count = records.filter((r) => normalizeMachineClass(r.predicted_class) === cls).length;
               return (
                 <button
                   key={cls}
@@ -262,7 +264,8 @@ export function HistorySyncTab({
                 {filteredRecords.map((rec) => {
                   const isRowSelected = selectedRecord?.test_id === rec.test_id;
                   const isRowSyncing = syncingIds.has(rec.test_id);
-                  const clsColor = getClassMeta(rec.predicted_class).accentColor;
+                  const normalizedClass = normalizeMachineClass(rec.predicted_class);
+                  const clsColor = getClassMeta(normalizedClass).accentColor;
                   return (
                     <tr
                       key={rec.test_id}
@@ -272,7 +275,18 @@ export function HistorySyncTab({
                       }`}
                     >
                       <td className="py-3 px-3.5 tabular-mono font-semibold text-[#0F172A] whitespace-nowrap">
-                        {rec.test_id}
+                        <div className="inline-flex items-center gap-1.5">
+                          <span>{rec.test_id}</span>
+                          {rec.isSeed && (
+                            <span
+                              data-testid="seed-record-badge"
+                              title="Data contoh awal (seed) untuk simulasi tampilan awal laboratorium"
+                              className="font-sans text-[10px] font-medium px-1.5 py-0.5 rounded bg-[#F1F5F9] text-[#64748B] border border-[#E2E8F0]"
+                            >
+                              Contoh/Seed
+                            </span>
+                          )}
+                        </div>
                       </td>
                       <td className="py-3 px-3.5 tabular-mono text-[#64748B] whitespace-nowrap">
                         {rec.timestamp}
@@ -287,7 +301,7 @@ export function HistorySyncTab({
                       <td className="py-3 px-3.5 whitespace-nowrap">
                         <span className="inline-flex items-center gap-1.5 tabular-mono font-semibold text-[#0F172A]">
                           <span className="w-2 h-2 rounded-full" style={{ backgroundColor: clsColor }} />
-                          {rec.predicted_class}
+                          {normalizedClass}
                         </span>
                       </td>
                       <td className="py-3 px-3.5 text-right tabular-mono font-semibold text-[#4F46E5] whitespace-nowrap">
@@ -356,12 +370,17 @@ export function HistorySyncTab({
       {selectedRecord && (
         <section
           aria-label={`Detail pengujian ${selectedRecord.test_id}`}
-          className="bg-white border border-[#E2E8F0] rounded-xl p-5 space-y-4"
+          className="bg-white border border-[#E2E8F0] rounded-xl p-5 space-y-4 print-break-inside-avoid"
         >
           <div className="flex items-start justify-between gap-3 border-b border-[#E2E8F0] pb-3">
             <div>
               <div className="flex flex-wrap items-center gap-2">
                 <span className="tabular-mono text-sm font-bold text-[#0F172A]">{selectedRecord.test_id}</span>
+                {selectedRecord.isSeed && (
+                  <span className="text-[10px] font-medium px-1.5 py-0.5 rounded bg-[#F1F5F9] text-[#64748B] border border-[#E2E8F0]">
+                    Contoh/Seed
+                  </span>
+                )}
                 <span aria-hidden="true" className="text-[#CBD5E1]">·</span>
                 <span className="tabular-mono text-xs text-[#64748B]">{selectedRecord.timestamp}</span>
                 <span aria-hidden="true" className="text-[#CBD5E1]">·</span>
@@ -373,7 +392,7 @@ export function HistorySyncTab({
               type="button"
               onClick={() => setSelectedTestId(null)}
               aria-label="Tutup panel detail pengujian"
-              className="p-1.5 text-[#64748B] hover:text-[#0F172A] rounded-lg"
+              className="p-1.5 text-[#64748B] hover:text-[#0F172A] rounded-lg no-print"
             >
               <X className="w-4 h-4" />
             </button>
@@ -382,7 +401,9 @@ export function HistorySyncTab({
           <dl className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-x-4 gap-y-3 text-xs">
             <div>
               <dt className="text-[10px] text-[#64748B]">Prediksi Kelas</dt>
-              <dd className="tabular-mono font-semibold text-[#0F172A] mt-0.5">{selectedRecord.predicted_class}</dd>
+              <dd className="tabular-mono font-semibold text-[#0F172A] mt-0.5">
+                {normalizeMachineClass(selectedRecord.predicted_class)}
+              </dd>
             </div>
             <div>
               <dt className="text-[10px] text-[#64748B]">Confidence</dt>

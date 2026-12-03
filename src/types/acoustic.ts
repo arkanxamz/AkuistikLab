@@ -3,15 +3,21 @@ export type MachineClass =
   | 'drilling'
   | 'air_conditioner'
   | 'jackhammer'
-  | 'ambient_urban';
+  | 'non_mesin';
 
 export const MACHINE_CLASSES: MachineClass[] = [
   'engine_idling',
   'drilling',
   'air_conditioner',
   'jackhammer',
-  'ambient_urban',
+  'non_mesin',
 ];
+
+export function normalizeMachineClass(cls: string): string {
+  const trimmed = (cls || '').trim();
+  if (trimmed === 'ambient_urban') return 'non_mesin';
+  return trimmed || 'non_mesin';
+}
 
 export interface MachineClassMeta {
   id: string;
@@ -63,23 +69,16 @@ export const MACHINE_CLASS_META: Record<string, MachineClassMeta> = {
     freqProfile: 'Non-mesin · Variasi spektral & amplop dinamis',
     accentColor: '#8B5CF6',
   },
-  ambient_urban: {
-    id: 'ambient_urban',
-    labelId: 'Lingkungan Perkotaan (Pembanding)',
-    urbanSound8kId: null,
-    shortDesc: 'Kebisingan latar perkotaan difus berenergi rendah tanpa sumber mesin dominan.',
-    freqProfile: 'Latar difus · Energi RMS rendah',
-    accentColor: '#8B5CF6',
-  },
 };
 
 export function getClassMeta(className: string): MachineClassMeta {
+  const normalized = normalizeMachineClass(className);
   return (
-    MACHINE_CLASS_META[className] ?? {
-      id: className,
-      labelId: className.replace(/_/g, ' '),
+    MACHINE_CLASS_META[normalized] ?? {
+      id: normalized,
+      labelId: normalized.replace(/_/g, ' '),
       urbanSound8kId: null,
-      shortDesc: `Kelas akustik "${className}" dari model Random Forest terpasang.`,
+      shortDesc: `Kelas akustik "${normalized}" dari model Random Forest terpasang.`,
       freqProfile: 'Profil spektral 48-fitur FFT (V2)',
       accentColor: '#6366F1',
     }
@@ -304,6 +303,23 @@ export interface ModelEvaluation {
   trainedAt: string;
 }
 
+export interface BenchmarkRunResult {
+  id: string;
+  label: string;
+  source: 'cloud_v2' | 'benchmark' | 'manual_local';
+  featureCount: number;
+  splitLabel: string;
+  nTrees: number;
+  trainCount: number;
+  testCount: number;
+  accuracy: number;
+  macroPrecision: number;
+  macroRecall: number;
+  macroF1: number;
+  durationMs: number | null;
+  ranAt: string;
+}
+
 export type SyncStatus = 'synced' | 'local' | 'failed';
 
 export interface SpreadsheetRow {
@@ -348,6 +364,7 @@ export interface HistoryRecord extends SpreadsheetRow {
   syncError?: string;
   syncedAt?: string;
   probabilitiesMap?: Record<string, number>;
+  isSeed?: boolean;
 }
 
 export interface SheetsConfig {

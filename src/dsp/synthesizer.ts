@@ -149,7 +149,7 @@ export function synthesizeMachineSignal(
       samples[i] = gain * (impactEnv * impactBody + hiss);
     }
   } else {
-    // ambient_urban: quiet, diffuse urban background rumble (1/f noise, low RMS)
+    // non_mesin: quiet, diffuse urban background rumble (1/f noise, low RMS)
     const gain = 0.055 + rand() * 0.035;
     let b0 = 0;
     let b1 = 0;

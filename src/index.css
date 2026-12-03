@@ -46,14 +46,56 @@
 }
 
 @media print {
-  .no-print {
-    display: none !important;
+  @page {
+    margin: 12mm;
   }
+
+  * {
+    print-color-adjust: exact !important;
+    -webkit-print-color-adjust: exact !important;
+  }
+
+  html,
   body {
     background: #FFFFFF !important;
     color: #0F172A !important;
+    font-size: 11px !important;
   }
+
+  .no-print,
+  aside.no-print,
+  header.no-print,
+  nav.no-print {
+    display: none !important;
+  }
+
+  main,
+  .print-full-width {
+    max-width: 100% !important;
+    width: 100% !important;
+    margin: 0 !important;
+    padding: 0 !important;
+  }
+
+  section,
   .print-break-inside-avoid {
     break-inside: avoid;
+    page-break-inside: avoid;
+    box-shadow: none !important;
+    border-color: #CBD5E1 !important;
+  }
+
+  thead {
+    display: table-header-group;
+  }
+
+  tr {
+    break-inside: avoid;
+    page-break-inside: avoid;
+  }
+
+  canvas,
+  svg {
+    max-width: 100% !important;
   }
 }

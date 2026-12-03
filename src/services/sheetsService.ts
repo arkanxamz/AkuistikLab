@@ -1,16 +1,70 @@
 import * as XLSX from 'xlsx';
 import {
   MACHINE_CLASSES,
+  normalizeMachineClass,
   V2_FEATURE_COUNT,
   type DspAnalysisResult,
   type FlatSheetsPayload,
   type HistoryRecord,
   type InputMethod,
+  type MachineClass,
   type PredictionResult,
   type SheetsConfig,
   type SpreadsheetRow,
   type TrainingSample,
 } from '../types/acoustic';
+
+const INITIAL_SEED_SIGNATURES = new Set<string>([
+  'genset_gedung_d4_01.wav::Area Generator Gedung D4',
+  'chiller_rooftop_b.wav::Unit Chiller Lantai Atap B',
+  'bengkel_bor_logam.wav::Bengkel Mekanik Jarak 2m',
+  'proyek_jalan_utara.wav::Koridor Proyek Jalan Utara',
+  'pompa_diesel_parkir.wav::Ruang Pompa Parkiran Timur',
+  'outdoor_hvac_lab.wav::Sisi Barat Lab Akustik',
+  'sim_drilling_kalibrasi.wav::Kalibrasi Frekuensi Menengah-Tinggi',
+  'latar_gerbang_kampus.wav::Pengukuran Latar Pagi Hari',
+]);
+
+function isLegacySeedRecord(rec: Pick<HistoryRecord, 'source_name' | 'notes'>): boolean {
+  return INITIAL_SEED_SIGNATURES.has(`${rec.source_name || ''}::${(rec.notes || '').trim()}`);
+}
+
+function normalizeProbabilitiesMap(
+  probs?: Record<string, number>,
+): Record<string, number> | undefined {
+  if (!probs || typeof probs !== 'object') return probs;
+  const next: Record<string, number> = {};
+  for (const [k, v] of Object.entries(probs)) {
+    const normKey = normalizeMachineClass(k);
+    next[normKey] = (next[normKey] ?? 0) + (typeof v === 'number' ? v : 0);
+  }
+  return next;
+}
+
+function normalizeHistoryRecord(rec: HistoryRecord, detectLegacySeed: boolean): HistoryRecord {
+  const normalizedPred = normalizeMachineClass(rec.predicted_class || 'non_mesin');
+  const normalizedVerified =
+    rec.verified_label && rec.verified_label.trim().length > 0
+      ? normalizeMachineClass(rec.verified_label)
+      : rec.verified_label;
+  const normalizedClassProbs =
+    typeof rec.class_probabilities === 'string'
+      ? rec.class_probabilities.replace(/\bambient_urban:/g, 'non_mesin:')
+      : rec.class_probabilities;
+  const isSeed =
+    typeof rec.isSeed === 'boolean'
+      ? rec.isSeed
+      : detectLegacySeed && isLegacySeedRecord(rec);
+
+  return {
+    ...rec,
+    predicted_class: normalizedPred,
+    verified_label: normalizedVerified,
+    class_probabilities: normalizedClassProbs,
+    probabilitiesMap: normalizeProbabilitiesMap(rec.probabilitiesMap),
+    ...(isSeed ? { isSeed: true } : {}),
+  };
+}
 
 export const DEFAULT_SHEETS_API_URL =
   'https://script.google.com/macros/s/AKfycbyi-8iZ5qtIv1dtph4Q-vP74Is8UUe_M7DISQo_3xeTX0pF52fUo_6zxM2SY40sS1gVNA/exec';
@@ -227,7 +281,8 @@ export function loadHistoryRecords(): HistoryRecord[] {
     const raw = localStorage.getItem(STORAGE_KEYS.HISTORY);
     if (!raw) return [];
     const parsed = JSON.parse(raw);
-    return Array.isArray(parsed) ? parsed : [];
+    if (!Array.isArray(parsed)) return [];
+    return parsed.map((rec) => normalizeHistoryRecord(rec as HistoryRecord, true));
   } catch {
     return [];
   }
@@ -247,13 +302,22 @@ export function loadCustomSamples(): TrainingSample[] {
     if (!raw) return [];
     const parsed = JSON.parse(raw);
     if (!Array.isArray(parsed)) return [];
-    return parsed.filter(
-      (s): s is TrainingSample =>
-        Boolean(s) &&
-        Array.isArray(s.featureVector48) &&
-        s.featureVector48.length === V2_FEATURE_COUNT &&
-        typeof s.label === 'string',
-    );
+    const validClassSet = new Set<string>(MACHINE_CLASSES);
+    return parsed
+      .filter(
+        (s): s is TrainingSample =>
+          Boolean(s) &&
+          Array.isArray(s.featureVector48) &&
+          s.featureVector48.length === V2_FEATURE_COUNT &&
+          typeof s.label === 'string',
+      )
+      .map((s) => {
+        const normalizedLabel = normalizeMachineClass(s.label);
+        return {
+          ...s,
+          label: (validClassSet.has(normalizedLabel) ? normalizedLabel : 'non_mesin') as MachineClass,
+        };
+      });
   } catch {
     return [];
   }
@@ -470,7 +534,14 @@ export async function fetchHistoryFromSheets(
         const isoTs = !Number.isNaN(parsedDate.getTime()) ? parsedDate.toISOString() : rawTs;
 
         const sourceRaw = String(r.source || r.input_method || 'Upload WAV');
-        const pred = String(r.predictedClass || r.predicted_class || 'non_mesin').trim() || 'non_mesin';
+        const pred = normalizeMachineClass(
+          String(r.predictedClass || r.predicted_class || 'non_mesin').trim() || 'non_mesin',
+        );
+        const rawVerified = String(r.verifiedLabel ?? r.verified_label ?? '').trim();
+        const verified = rawVerified ? normalizeMachineClass(rawVerified) : '';
+        const rawClassProbs = String(
+          r.class_probabilities || `${pred}:${Number(r.confidence ?? r.confidence_pct ?? 0).toFixed(1)}%`,
+        ).replace(/\bambient_urban:/g, 'non_mesin:');
         const fileName = String(r.filename || r.source_name || `sheets_row_${idx + 1}.wav`);
         const testId = String(r.test_id || `GS-${String(idx + 1).padStart(4, '0')}`);
 
@@ -491,10 +562,8 @@ export async function fetchHistoryFromSheets(
           zcr: Number(r.zcr) || 0,
           predicted_class: pred,
           confidence_pct: Number(r.confidence ?? r.confidence_pct) || 0,
-          class_probabilities: String(
-            r.class_probabilities || `${pred}:${Number(r.confidence ?? r.confidence_pct ?? 0).toFixed(1)}%`,
-          ),
-          verified_label: String(r.verifiedLabel ?? r.verified_label ?? ''),
+          class_probabilities: rawClassProbs,
+          verified_label: verified,
           notes: String(r.notes || ''),
           syncStatus: 'synced',
         };

@@ -392,10 +392,10 @@ export function AudioInputPanel({
             <button
               type="button"
               disabled={isProcessing}
-              onClick={() => onSimulateSample('ambient_urban')}
+              onClick={() => onSimulateSample('non_mesin')}
               className="text-xs font-semibold text-[#4F46E5] hover:text-[#4338CA] hover:underline whitespace-nowrap shrink-0"
             >
-              Muat Sampel Pembanding (ambient_urban)
+              Muat Sampel Pembanding (non_mesin)
             </button>
           </div>
         </div>

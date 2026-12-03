@@ -153,6 +153,18 @@ export function PredictionPanel({
             })}
           </ul>
         </div>
+
+        <div className="mt-4 pt-3 border-t border-[#E2E8F0]">
+          <div
+            data-testid="validity-note-box"
+            className="rounded-lg border border-[#E2E8F0] bg-[#F8FAFC] p-3 space-y-1"
+          >
+            <div className="text-[11px] font-semibold text-[#0F172A]">Catatan Validitas</div>
+            <p className="text-[11px] text-[#64748B] leading-relaxed">
+              Prototipe indikatif untuk keperluan akademik (Matematika 3) berbasis subset kelas UrbanSound8K (evaluasi Fold-10). Bukan sertifikasi alat ukur dan tidak mengklaim diagnosis kerusakan fisik mesin.
+            </p>
+          </div>
+        </div>
       </aside>
     );
   }
@@ -163,7 +175,7 @@ export function PredictionPanel({
   const probClassesForCal = insight.ranked.map((r) => r.className);
 
   return (
-    <aside className="bg-white border border-[#E2E8F0] rounded-xl p-5 space-y-5">
+    <aside className="bg-white border border-[#E2E8F0] rounded-xl p-5 space-y-5 print-break-inside-avoid">
       {/* Primary Prediction Result */}
       <div className="border-b border-[#E2E8F0] pb-4">
         <div className="flex items-center justify-between gap-2 text-xs text-[#64748B]">
@@ -462,6 +474,17 @@ export function PredictionPanel({
             </tbody>
           </table>
         </div>
+      </div>
+
+      {/* Catatan Validitas Akademik */}
+      <div
+        data-testid="validity-note-box"
+        className="rounded-lg border border-[#E2E8F0] bg-[#F8FAFC] p-3 space-y-1 print-break-inside-avoid"
+      >
+        <div className="text-[11px] font-semibold text-[#0F172A]">Catatan Validitas</div>
+        <p className="text-[11px] text-[#64748B] leading-relaxed">
+          Prototipe indikatif untuk keperluan akademik (Matematika 3) berbasis subset kelas UrbanSound8K (evaluasi Fold-10). Bukan sertifikasi alat ukur dan tidak mengklaim diagnosis kerusakan fisik mesin.
+        </p>
       </div>
 
       {/* Actions: Save to Google Sheets + Print PDF + Add to Training */}

@@ -13,6 +13,7 @@ import {
 } from 'lucide-react';
 import {
   getClassMeta,
+  normalizeMachineClass,
   type HistoryRecord,
   type ModelEvaluation,
 } from '../types/acoustic';
@@ -513,7 +514,8 @@ export function DashboardTab({
               </thead>
               <tbody className="divide-y divide-[#E2E8F0]">
                 {recentRecords.map((rec) => {
-                  const classColor = getClassMeta(rec.predicted_class).accentColor;
+                  const normalizedClass = normalizeMachineClass(rec.predicted_class);
+                  const classColor = getClassMeta(normalizedClass).accentColor;
                   const isRowSyncing = syncingIds.has(rec.test_id);
                   return (
                     <tr key={rec.test_id} className="hover:bg-[#F8FAFC] transition-colors">
@@ -540,7 +542,7 @@ export function DashboardTab({
                             className="w-2 h-2 rounded-full shrink-0"
                             style={{ backgroundColor: classColor }}
                           />
-                          <span className="tabular-mono font-semibold text-[#0F172A]">{rec.predicted_class}</span>
+                          <span className="tabular-mono font-semibold text-[#0F172A]">{normalizedClass}</span>
                           <span className="tabular-mono text-[11px] text-[#64748B]">
                             ({rec.confidence_pct.toFixed(1)}%)
                           </span>

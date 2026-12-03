@@ -1,9 +1,13 @@
-import React, { useRef, useState } from 'react';
+import React, { useMemo, useRef, useState } from 'react';
 import {
+  BarChart3,
+  BookOpen,
   CheckCircle2,
   CloudDownload,
   ExternalLink,
   FileJson,
+  Info,
+  Play,
   Plus,
   RefreshCw,
   RotateCcw,
@@ -16,16 +20,22 @@ import {
   getClassMeta,
   MACHINE_CLASSES,
   MACHINE_CLASS_META,
+  normalizeMachineClass,
+  type BenchmarkRunResult,
   type DspAnalysisResult,
   type MachineClass,
   type ModelEvaluation,
   type StoredExternalModel,
   type TrainingSample,
 } from '../types/acoustic';
+import { buildEvaluationFromExternalModel } from '../ml/randomForest';
 
 interface ModelEvaluationTabProps {
   evaluation: ModelEvaluation;
+  localEvaluation: ModelEvaluation;
   externalModel: StoredExternalModel | null;
+  activeInferenceMode: 'external' | 'local';
+  hasRetrainedLocalWhileExternal: boolean;
   activeModelBadge: string;
   isLoadingCloudModel: boolean;
   customSamples: TrainingSample[];
@@ -36,11 +46,15 @@ interface ModelEvaluationTabProps {
   } | null;
   nTrees: number;
   trainRatio: number;
+  benchmarkRuns: BenchmarkRunResult[];
+  isBenchmarkRunning: boolean;
   onChangeNTrees: (n: number) => void;
   onChangeTrainRatio: (r: number) => void;
   onRefreshCloudModel: () => Promise<void>;
   onLoadExternalModelJson: (file: File) => Promise<void>;
   onClearExternalModel: () => Promise<void>;
+  onSwitchInferenceMode: (mode: 'external' | 'local') => void;
+  onRunParameterBenchmark: () => void;
   onAddCurrentSample: (label: MachineClass) => void;
   onUploadTrainingFile: (file: File, label: MachineClass) => Promise<void>;
   onDeleteCustomSample: (id: string) => void;
@@ -50,7 +64,10 @@ interface ModelEvaluationTabProps {
 
 export function ModelEvaluationTab({
   evaluation,
+  localEvaluation,
   externalModel,
+  activeInferenceMode,
+  hasRetrainedLocalWhileExternal,
   activeModelBadge,
   isLoadingCloudModel,
   customSamples,
@@ -58,11 +75,15 @@ export function ModelEvaluationTab({
   currentAudio,
   nTrees,
   trainRatio,
+  benchmarkRuns,
+  isBenchmarkRunning,
   onChangeNTrees,
   onChangeTrainRatio,
   onRefreshCloudModel,
   onLoadExternalModelJson,
   onClearExternalModel,
+  onSwitchInferenceMode,
+  onRunParameterBenchmark,
   onAddCurrentSample,
   onUploadTrainingFile,
   onDeleteCustomSample,
@@ -78,15 +99,61 @@ export function ModelEvaluationTab({
   const fileRef = useRef<HTMLInputElement | null>(null);
   const jsonFileRef = useRef<HTMLInputElement | null>(null);
 
-  const evalClasses = evaluation.classes;
+  const evalClasses = evaluation.classes.map(normalizeMachineClass);
   const maxMatrixVal = Math.max(1, ...evaluation.confusionMatrix.flat());
   const topImportances = evaluation.featureImportances.slice(0, 10);
   const maxImp = Math.max(0.001, topImportances[0]?.importance ?? 1);
-  const isExternalActive = evaluation.modelSource === 'urbansound8k_json' && externalModel !== null;
+  const isExternalActive = activeInferenceMode === 'external' && externalModel !== null;
 
-  const referenceClasses = Array.from(new Set([...evalClasses, ...MACHINE_CLASSES])).filter(
-    (cls) => cls !== 'ambient_urban' || !evalClasses.includes('non_mesin'),
-  );
+  const referenceClasses = Array.from(new Set([...evalClasses, ...MACHINE_CLASSES]));
+
+  const comparisonRows = useMemo<BenchmarkRunResult[]>(() => {
+    const rows: BenchmarkRunResult[] = [];
+    if (externalModel) {
+      const cloudEval = buildEvaluationFromExternalModel(externalModel, customSamples.length);
+      rows.push({
+        id: 'cloud-v2-fold10',
+        label: 'UrbanSound8K V2 (Cloud/JSON)',
+        source: 'cloud_v2',
+        featureCount: cloudEval.featureCount,
+        splitLabel: 'Fold-10 (Resmi)',
+        nTrees: cloudEval.nTrees,
+        trainCount: cloudEval.trainCount,
+        testCount: cloudEval.testCount,
+        accuracy: cloudEval.accuracy,
+        macroPrecision: cloudEval.macroPrecision,
+        macroRecall: cloudEval.macroRecall,
+        macroF1: cloudEval.macroF1,
+        durationMs: null,
+        ranAt: externalModel.loadedAt,
+      });
+    }
+
+    if (benchmarkRuns.length > 0) {
+      rows.push(...benchmarkRuns);
+    } else {
+      const splitRatio = localEvaluation.trainRatio ?? 0.8;
+      const splitPct = `${Math.round(splitRatio * 100)}/${Math.round((1 - splitRatio) * 100)}`;
+      rows.push({
+        id: 'local-default-baseline',
+        label: `RF Lokal Awal (${localEvaluation.nTrees} trees, ${splitPct})`,
+        source: 'manual_local',
+        featureCount: localEvaluation.featureCount,
+        splitLabel: `Hold-Out ${splitPct}`,
+        nTrees: localEvaluation.nTrees,
+        trainCount: localEvaluation.trainCount,
+        testCount: localEvaluation.testCount,
+        accuracy: localEvaluation.accuracy,
+        macroPrecision: localEvaluation.macroPrecision,
+        macroRecall: localEvaluation.macroRecall,
+        macroF1: localEvaluation.macroF1,
+        durationMs: null,
+        ranAt: localEvaluation.trainedAt,
+      });
+    }
+
+    return rows;
+  }, [externalModel, customSamples.length, benchmarkRuns, localEvaluation]);
 
   async function handleJsonModelFileChange(e: React.ChangeEvent<HTMLInputElement>) {
     const file = e.target.files?.[0];
@@ -190,33 +257,39 @@ export function ModelEvaluationTab({
               {isLoadingJson ? 'Memuat Model...' : 'Muat Model V2 (.json)'}
             </button>
 
-            {isExternalActive && (
+            {externalModel && isExternalActive && (
               <button
                 type="button"
-                data-testid="reset-local-model-btn"
-                onClick={async () => {
-                  await onClearExternalModel();
-                  setModelLoadStatus({
-                    tone: 'ok',
-                    text: 'Beralih kembali ke Model Lokal 48 Fitur.',
-                  });
-                }}
+                data-testid="switch-local-model-btn"
+                onClick={() => onSwitchInferenceMode('local')}
                 className="inline-flex items-center gap-1.5 px-3.5 py-2.5 text-xs font-medium text-[#0F172A] bg-white hover:bg-[#F8FAFC] border border-[#E2E8F0] rounded-lg transition-colors whitespace-nowrap"
               >
                 <RotateCcw className="w-3.5 h-3.5 text-[#64748B]" />
-                Model Lokal
+                Pakai Model Lokal
+              </button>
+            )}
+
+            {externalModel && !isExternalActive && (
+              <button
+                type="button"
+                data-testid="switch-cloud-model-btn"
+                onClick={() => onSwitchInferenceMode('external')}
+                className="inline-flex items-center gap-1.5 px-3.5 py-2.5 text-xs font-semibold text-[#059669] bg-[#ECFDF5] hover:bg-[#D1FAE5] border border-[#A7F3D0] rounded-lg transition-colors whitespace-nowrap"
+              >
+                <CheckCircle2 className="w-3.5 h-3.5" />
+                Kembali ke UrbanSound8K V2 (Cloud)
               </button>
             )}
           </div>
         </div>
 
-        {isExternalActive && externalModel && (
+        {externalModel && (
           <div
             data-testid="loaded-json-summary"
             className="grid grid-cols-2 sm:grid-cols-4 gap-3 rounded-lg border border-[#E2E8F0] bg-[#F8FAFC] p-3.5 text-xs"
           >
             <div>
-              <div className="text-[10px] text-[#64748B]">Versi Model</div>
+              <div className="text-[10px] text-[#64748B]">Versi Model Cloud/JSON</div>
               <div
                 className="tabular-mono font-semibold text-[#0F172A] truncate mt-0.5"
                 title={externalModel.version}
@@ -237,14 +310,32 @@ export function ModelEvaluationTab({
                 {externalModel.model.test_samples.toLocaleString('id-ID')}
               </div>
             </div>
-            <div>
-              <div className="text-[10px] text-[#64748B]">Kelas Model ({externalModel.model.classes.length})</div>
-              <div
-                className="tabular-mono text-[11px] text-[#0F172A] truncate mt-0.5"
-                title={externalModel.model.classes.join(', ')}
-              >
-                {externalModel.model.classes.join(', ')}
+            <div className="flex items-start justify-between gap-2">
+              <div className="min-w-0">
+                <div className="text-[10px] text-[#64748B]">Status Inferensi</div>
+                <div
+                  className={`tabular-mono text-[11px] font-semibold mt-0.5 ${
+                    isExternalActive ? 'text-[#059669]' : 'text-[#D97706]'
+                  }`}
+                >
+                  {isExternalActive ? 'Aktif (Cloud V2)' : 'Tersimpan (Lokal Aktif)'}
+                </div>
               </div>
+              <button
+                type="button"
+                onClick={async () => {
+                  await onClearExternalModel();
+                  setModelLoadStatus({
+                    tone: 'ok',
+                    text: 'Cache model JSON dihapus. Inferensi menggunakan Model Lokal 48 Fitur.',
+                  });
+                }}
+                title="Hapus cache model JSON dari IndexedDB"
+                aria-label="Hapus cache model JSON dari IndexedDB"
+                className="p-1 text-[#64748B] hover:text-[#DC2626] rounded transition-colors no-print"
+              >
+                <Trash2 className="w-3.5 h-3.5" />
+              </button>
             </div>
           </div>
         )}
@@ -481,8 +572,172 @@ export function ModelEvaluationTab({
         </section>
       </div>
 
+      {/* Real Model & Parameter Comparison Experiment Section */}
+      <section
+        data-testid="model-benchmark-section"
+        className="bg-white border border-[#E2E8F0] rounded-xl p-5 space-y-5 print-break-inside-avoid"
+      >
+        <div className="flex flex-col md:flex-row md:items-center md:justify-between gap-3 border-b border-[#E2E8F0] pb-4">
+          <div className="space-y-1">
+            <div className="flex items-center gap-2">
+              <BarChart3 className="w-4 h-4 text-[#4F46E5]" />
+              <h2 className="text-base font-semibold text-[#0F172A]">
+                Perbandingan Model &amp; Parameter (Eksperimen Nyata)
+              </h2>
+            </div>
+            <p className="text-xs text-[#64748B] leading-relaxed">
+              Membandingkan metrik nyata model <strong>UrbanSound8K V2 (Cloud/JSON, 100 trees, Fold-10)</strong> dengan hasil pelatihan langsung <span className="tabular-mono">RandomForestClassifier</span> pada dataset lokal 48 Fitur ({100 + customSamples.length} sampel) beserta durasi latih riil (<span className="tabular-mono">ms</span>).
+            </p>
+          </div>
+
+          <button
+            type="button"
+            data-testid="run-parameter-benchmark-btn"
+            disabled={isBenchmarkRunning}
+            onClick={onRunParameterBenchmark}
+            className="inline-flex items-center justify-center gap-2 px-4 py-2.5 text-xs font-semibold text-white bg-[#4F46E5] hover:bg-[#4338CA] disabled:opacity-50 rounded-lg transition-colors whitespace-nowrap shrink-0 no-print"
+          >
+            {isBenchmarkRunning ? (
+              <RefreshCw className="w-3.5 h-3.5 animate-spin" />
+            ) : (
+              <Play className="w-3.5 h-3.5" />
+            )}
+            {isBenchmarkRunning
+              ? 'Menjalankan Benchmark...'
+              : 'Jalankan Benchmark Parameter (15 / 25 / 45 Trees)'}
+          </button>
+        </div>
+
+        {/* Real Benchmark Comparison Table */}
+        <div className="overflow-x-auto">
+          <table className="w-full text-xs border-collapse" data-testid="benchmark-comparison-table">
+            <thead>
+              <tr className="bg-[#F8FAFC] border-b border-[#E2E8F0] text-[11px] text-[#64748B]">
+                <th className="py-2.5 px-3 text-left font-medium">Konfigurasi Model</th>
+                <th className="py-2.5 px-3 text-left font-medium">Fitur &amp; Split</th>
+                <th className="py-2.5 px-3 text-right font-medium">Trees</th>
+                <th className="py-2.5 px-3 text-right font-medium">Train / Test</th>
+                <th className="py-2.5 px-3 text-right font-medium">Accuracy</th>
+                <th className="py-2.5 px-3 text-right font-medium">Macro Precision</th>
+                <th className="py-2.5 px-3 text-right font-medium">Macro Recall</th>
+                <th className="py-2.5 px-3 text-right font-medium">Macro F1</th>
+                <th className="py-2.5 px-3 text-right font-medium">Durasi</th>
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-[#E2E8F0]">
+              {comparisonRows.map((row) => {
+                const isCloud = row.source === 'cloud_v2';
+                const isManual = row.source === 'manual_local';
+                return (
+                  <tr
+                    key={row.id}
+                    className={isCloud ? 'bg-[#EEF2FF]/35' : 'hover:bg-[#F8FAFC]'}
+                  >
+                    <td className="py-2.5 px-3 font-medium text-[#0F172A] whitespace-nowrap">
+                      <div className="inline-flex items-center gap-2">
+                        <span>{row.label}</span>
+                        {isCloud && (
+                          <span className="text-[10px] font-semibold px-1.5 py-0.5 rounded bg-[#ECFDF5] text-[#059669] border border-[#A7F3D0]">
+                            Cloud V2
+                          </span>
+                        )}
+                        {isManual && (
+                          <span className="text-[10px] font-semibold px-1.5 py-0.5 rounded bg-[#EEF2FF] text-[#4F46E5] border border-[#C7D2FE]">
+                            Lokal
+                          </span>
+                        )}
+                      </div>
+                    </td>
+                    <td className="py-2.5 px-3 tabular-mono text-[#64748B] whitespace-nowrap">
+                      {row.featureCount}F · {row.splitLabel}
+                    </td>
+                    <td className="py-2.5 px-3 text-right tabular-mono font-medium text-[#0F172A]">
+                      {row.nTrees}
+                    </td>
+                    <td className="py-2.5 px-3 text-right tabular-mono text-[#64748B] whitespace-nowrap">
+                      {row.trainCount.toLocaleString('id-ID')} / {row.testCount.toLocaleString('id-ID')}
+                    </td>
+                    <td className="py-2.5 px-3 text-right tabular-mono font-bold text-[#4F46E5]">
+                      {(row.accuracy * 100).toFixed(2)}%
+                    </td>
+                    <td className="py-2.5 px-3 text-right tabular-mono text-[#0F172A]">
+                      {(row.macroPrecision * 100).toFixed(1)}%
+                    </td>
+                    <td className="py-2.5 px-3 text-right tabular-mono text-[#0F172A]">
+                      {(row.macroRecall * 100).toFixed(1)}%
+                    </td>
+                    <td className="py-2.5 px-3 text-right tabular-mono font-semibold text-[#10B981]">
+                      {(row.macroF1 * 100).toFixed(1)}%
+                    </td>
+                    <td className="py-2.5 px-3 text-right tabular-mono text-[#64748B] whitespace-nowrap">
+                      {row.durationMs !== null ? `${row.durationMs.toFixed(1)} ms` : 'Pre-trained'}
+                    </td>
+                  </tr>
+                );
+              })}
+            </tbody>
+          </table>
+        </div>
+
+        {/* Visual Comparison Bar Chart (Accuracy vs Macro F1) */}
+        <div className="pt-3 border-t border-[#E2E8F0] space-y-3">
+          <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+            <span className="font-semibold text-[#0F172A]">Grafik Perbandingan Accuracy &amp; Macro F1</span>
+            <div className="flex items-center gap-4 text-[11px] text-[#64748B]">
+              <span className="inline-flex items-center gap-1.5">
+                <span className="w-2.5 h-2.5 rounded-sm bg-[#4F46E5]" />
+                Accuracy (%)
+              </span>
+              <span className="inline-flex items-center gap-1.5">
+                <span className="w-2.5 h-2.5 rounded-sm bg-[#10B981]" />
+                Macro F1 (%)
+              </span>
+            </div>
+          </div>
+
+          <div className="space-y-3">
+            {comparisonRows.map((row) => {
+              const accPct = Math.max(0, Math.min(100, row.accuracy * 100));
+              const f1Pct = Math.max(0, Math.min(100, row.macroF1 * 100));
+              return (
+                <div key={`bar-${row.id}`} className="space-y-1">
+                  <div className="flex items-center justify-between gap-2 text-[11px]">
+                    <span className="font-medium text-[#0F172A] truncate">
+                      {row.label} <span className="tabular-mono text-[#64748B]">({row.splitLabel})</span>
+                    </span>
+                    <span className="tabular-mono text-[#64748B] shrink-0">
+                      Acc <strong className="text-[#4F46E5]">{accPct.toFixed(2)}%</strong> · F1{' '}
+                      <strong className="text-[#10B981]">{f1Pct.toFixed(1)}%</strong>
+                      {row.durationMs !== null ? ` · ${row.durationMs.toFixed(1)} ms` : ''}
+                    </span>
+                  </div>
+                  <div className="grid grid-cols-1 gap-1">
+                    <div className="h-2 w-full rounded-full bg-[#F1F5F9] overflow-hidden">
+                      <div
+                        className="h-full rounded-full bg-[#4F46E5] transition-all duration-300"
+                        style={{ width: `${accPct}%` }}
+                      />
+                    </div>
+                    <div className="h-2 w-full rounded-full bg-[#F1F5F9] overflow-hidden">
+                      <div
+                        className="h-full rounded-full bg-[#10B981] transition-all duration-300"
+                        style={{ width: `${f1Pct}%` }}
+                      />
+                    </div>
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+
+          <p className="text-[11px] text-[#64748B] leading-relaxed">
+            Catatan metodologi: UrbanSound8K V2 dievaluasi pada 489 klip lapangan resmi (Fold-10), sedangkan konfigurasi RF Lokal dievaluasi pada dataset kalibrasi lokal 48 Fitur ({100 + customSamples.length} sampel). Perbedaan akurasi mencerminkan kompleksitas akustik lapangan vs korpus sintetis/kalibrasi lokal.
+          </p>
+        </div>
+      </section>
+
       {/* Add Custom Calibration Samples & Retrain Local Model Panel */}
-      <section className="bg-white border border-[#E2E8F0] rounded-xl p-5 space-y-5">
+      <section className="bg-white border border-[#E2E8F0] rounded-xl p-5 space-y-5 print-break-inside-avoid">
         <div className="flex flex-col md:flex-row md:items-center md:justify-between gap-3 border-b border-[#E2E8F0] pb-4">
           <div>
             <div className="flex flex-wrap items-center gap-2">
@@ -503,12 +758,71 @@ export function ModelEvaluationTab({
             type="button"
             disabled={isRetraining}
             onClick={onRetrainModel}
-            className="inline-flex items-center justify-center gap-2 px-4 py-2.5 text-xs font-semibold text-white bg-[#4F46E5] hover:bg-[#4338CA] rounded-lg transition-colors whitespace-nowrap shrink-0"
+            className="inline-flex items-center justify-center gap-2 px-4 py-2.5 text-xs font-semibold text-white bg-[#4F46E5] hover:bg-[#4338CA] rounded-lg transition-colors whitespace-nowrap shrink-0 no-print"
           >
             <RefreshCw className={`w-3.5 h-3.5 ${isRetraining ? 'animate-spin' : ''}`} />
             Latih Ulang Model Lokal
           </button>
         </div>
+
+        {/* Active Inference Mode Clarity Banner */}
+        {externalModel && isExternalActive && (
+          <div
+            data-testid="active-model-clarity-notice"
+            className={`flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3 rounded-lg border px-3.5 py-3 text-xs ${
+              hasRetrainedLocalWhileExternal
+                ? 'border-[#FDE68A] bg-[#FFFBEB] text-[#92400E]'
+                : 'border-[#C7D2FE] bg-[#EEF2FF]/60 text-[#3730A3]'
+            }`}
+          >
+            <div className="flex items-start gap-2">
+              <Info className="w-4 h-4 shrink-0 mt-0.5" />
+              <div className="leading-relaxed">
+                {hasRetrainedLocalWhileExternal ? (
+                  <>
+                    <strong>Model Lokal selesai dilatih ulang</strong> ({localEvaluation.nTrees} trees · Akurasi{' '}
+                    <span className="tabular-mono font-semibold">{(localEvaluation.accuracy * 100).toFixed(2)}%</span>), tetapi{' '}
+                    <strong>model inferensi aktif saat ini masih UrbanSound8K V2 (Cloud)</strong> agar model Cloud tidak hilang.
+                  </>
+                ) : (
+                  <>
+                    Model inferensi aktif saat ini adalah <strong>UrbanSound8K V2 (Cloud)</strong>. Menekan{' '}
+                    <em>Latih Ulang Model Lokal</em> akan memperbarui model lokal tanpa menghapus model Cloud V2.
+                  </>
+                )}
+              </div>
+            </div>
+            <button
+              type="button"
+              data-testid="activate-local-retrained-btn"
+              onClick={() => onSwitchInferenceMode('local')}
+              className="inline-flex items-center justify-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-white bg-[#4F46E5] hover:bg-[#4338CA] rounded-lg transition-colors whitespace-nowrap shrink-0 no-print"
+            >
+              Aktifkan Model Lokal Hasil Latih
+            </button>
+          </div>
+        )}
+
+        {externalModel && !isExternalActive && (
+          <div
+            data-testid="local-mode-active-notice"
+            className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3 rounded-lg border border-[#A7F3D0] bg-[#ECFDF5] px-3.5 py-3 text-xs text-[#065F46]"
+          >
+            <div className="flex items-start gap-2">
+              <CheckCircle2 className="w-4 h-4 shrink-0 mt-0.5 text-[#059669]" />
+              <div className="leading-relaxed">
+                Inferensi saat ini menggunakan <strong>Model Lokal Hasil Latih</strong> ({localEvaluation.nTrees} trees · 48 Fitur). Model <strong>UrbanSound8K V2 (Cloud)</strong> tetap tersimpan di IndexedDB dan dapat diaktifkan kembali kapan saja.
+              </div>
+            </div>
+            <button
+              type="button"
+              onClick={() => onSwitchInferenceMode('external')}
+              className="inline-flex items-center justify-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-[#059669] bg-white hover:bg-[#F8FAFC] border border-[#A7F3D0] rounded-lg transition-colors whitespace-nowrap shrink-0 no-print"
+            >
+              Kembali ke UrbanSound8K V2 (Cloud)
+            </button>
+          </div>
+        )}
 
         <div className="grid grid-cols-1 lg:grid-cols-12 gap-5">
           <div className="lg:col-span-7 space-y-4">
@@ -722,6 +1036,73 @@ export function ModelEvaluationTab({
               })}
             </tbody>
           </table>
+        </div>
+      </section>
+
+      {/* Matematika 3 Concepts & UrbanSound8K Dataset Documentation */}
+      <section
+        data-testid="math3-dataset-doc-section"
+        className="bg-white border border-[#E2E8F0] rounded-xl p-5 space-y-4 print-break-inside-avoid"
+      >
+        <div className="flex items-center gap-2 border-b border-[#E2E8F0] pb-3.5">
+          <BookOpen className="w-4 h-4 text-[#4F46E5]" />
+          <div>
+            <h2 className="text-base font-semibold text-[#0F172A]">
+              Konsep Matematika 3 &amp; Dokumentasi Dataset
+            </h2>
+            <p className="text-xs text-[#64748B] mt-0.5">
+              Landasan matematis pemrosesan sinyal digital (DSP), pemodelan Random Forest 48 Fitur, serta protokol evaluasi UrbanSound8K.
+            </p>
+          </div>
+        </div>
+
+        <div className="grid grid-cols-1 lg:grid-cols-2 gap-4 text-xs">
+          {/* Card 1: Konsep Matematika 3 */}
+          <div className="rounded-lg border border-[#E2E8F0] bg-[#F8FAFC] p-4 space-y-3">
+            <h3 className="font-semibold text-[#0F172A]">1. Ringkasan Konsep Matematika 3</h3>
+            <ul className="space-y-2.5 text-[#475569] leading-relaxed">
+              <li>
+                <strong className="text-[#0F172A]">Sampling / ADC &amp; Teorema Nyquist:</strong> Sinyal akustik diseragamkan pada laju cuplik{' '}
+                <span className="tabular-mono text-[#0F172A]">f_s = 22.050 Hz</span> mono dengan batas frekuensi Nyquist{' '}
+                <span className="tabular-mono text-[#0F172A]">f_N = 11.025 Hz</span>. Klip berdurasi &gt; 4,0 detik dipotong pada jendela 4,0 detik berenergi RMS tertinggi (langkah 0,25 dtk), dilanjutkan penghapusan DC offset dan normalisasi peak.
+              </li>
+              <li>
+                <strong className="text-[#0F172A]">DFT / FFT Cooley-Tukey Radix-2:</strong> Framing dengan{' '}
+                <span className="tabular-mono text-[#0F172A]">N_FFT = 2048</span>,{' '}
+                <span className="tabular-mono text-[#0F172A]">HOP = 1024</span> (overlap 50%), serta fungsi jendela Hann{' '}
+                <span className="tabular-mono text-[#0F172A]">w[n] = 0,5(1 − cos(2πn/(N−1)))</span> untuk meredam kebocoran spektral. Hanya frame aktif (<span className="tabular-mono">frameRms ≥ 0,05 × maxFrameRms</span>) yang dianalisis.
+              </li>
+              <li>
+                <strong className="text-[#0F172A]">48 Fitur Spektral &amp; Statistik:</strong> 23 fitur per frame aktif — 12 pita energi Log-dB FFT (20 Hz–11.025 Hz), Spectral Rolloff 50% / 85% / 95%, Centroid, Bandwidth, Dominant Frequency, Flatness, Flux, Crest Factor, Frame RMS, dan Zero-Crossing Rate (ZCR) — diagregasi menjadi 23 Mean (<span className="tabular-mono">[0..22]</span>) + 23 Standar Deviasi Populasi <span className="tabular-mono">ddof=0</span> (<span className="tabular-mono">[23..45]</span>), ditambah <span className="tabular-mono">rms_cv</span> (<span className="tabular-mono">[46]</span>) dan <span className="tabular-mono">rms_p90_p50</span> (<span className="tabular-mono">[47]</span>).
+              </li>
+              <li>
+                <strong className="text-[#0F172A]">Random Forest (CART Gini Impurity) &amp; Confusion Matrix:</strong> Ensemble 100 pohon keputusan (CART) memisahkan fitur berdasarkan penurunan Gini Impurity (<span className="tabular-mono">G = 1 − Σ p_k²</span>). Kinerja dievaluasi menggunakan Confusion Matrix 5×5 untuk menghitung Accuracy, Precision, Recall, dan Macro F1-Score.
+              </li>
+            </ul>
+          </div>
+
+          {/* Card 2: Dokumentasi & Lisensi UrbanSound8K */}
+          <div className="rounded-lg border border-[#E2E8F0] bg-[#F8FAFC] p-4 space-y-3">
+            <h3 className="font-semibold text-[#0F172A]">2. Dokumentasi, Lisensi &amp; Protokol Split Dataset</h3>
+            <ul className="space-y-2.5 text-[#475569] leading-relaxed">
+              <li>
+                <strong className="text-[#0F172A]">Sitasi Resmi:</strong> Salamon, J., Jacoby, C., &amp; Bello, J. P. (2014).{' '}
+                <em>A Dataset and Taxonomy for Urban Sound Research</em>. Proceedings of the 22nd ACM International Conference on Multimedia (ACM-MM), hlm. 1041–1044.
+              </li>
+              <li>
+                <strong className="text-[#0F172A]">Lisensi Penggunaan:</strong> Dataset UrbanSound8K didistribusikan untuk keperluan riset dan akademik non-komersial di bawah lisensi{' '}
+                <strong className="text-[#0F172A]">Creative Commons Attribution-NonCommercial (CC BY-NC)</strong>.
+              </li>
+              <li>
+                <strong className="text-[#0F172A]">Protokol Split Fold-10 (Bebas Data Leakage):</strong> Evaluasi model V2 mengikuti partisi 10-fold resmi UrbanSound8K — Fold 1–9 (<span className="tabular-mono font-medium text-[#0F172A]">4.511 sampel latih</span>) dan Fold 10 (<span className="tabular-mono font-medium text-[#0F172A]">489 sampel uji</span>). Klip dari rekaman sumber yang sama dikunci dalam satu fold agar tidak terjadi <em>data leakage</em> antara latih dan uji.
+              </li>
+              <li>
+                <strong className="text-[#0F172A]">Rasionalisasi 5 Kelas Target:</strong> Tiga kelas merepresentasikan mesin berputar/kontinu (<span className="tabular-mono">engine_idling</span>, <span className="tabular-mono">drilling</span>, <span className="tabular-mono">air_conditioner</span>), kelas{' '}
+                <span className="tabular-mono font-semibold text-[#0F172A]">jackhammer</span> disertakan sebagai pembanding mesin konstruksi impulsif/perkusif terhadap pola harmonik mesin berputar, dan{' '}
+                <span className="tabular-mono font-semibold text-[#0F172A]">non_mesin</span> berfungsi sebagai kelas latar non-mesin perkotaan.
+              </li>
+            </ul>
+          </div>
         </div>
       </section>
     </div>

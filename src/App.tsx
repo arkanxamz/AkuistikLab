@@ -16,6 +16,7 @@ import {
 import {
   V2_FEATURE_COUNT,
   V2_MODEL_VERSION,
+  type BenchmarkRunResult,
   type DspAnalysisResult,
   type HistoryRecord,
   type InputMethod,
@@ -139,24 +140,40 @@ export default function App() {
 
   // External UrbanSound8K V2 JSON model (persisted in IndexedDB, auto-refreshed from Cloud if V1/missing)
   const [externalModel, setExternalModel] = useState<StoredExternalModel | null>(null);
+  const [activeInferenceMode, setActiveInferenceMode] = useState<'external' | 'local'>('external');
   const [isLoadingCloudModel, setIsLoadingCloudModel] = useState<boolean>(false);
+  const [hasRetrainedLocalWhileExternal, setHasRetrainedLocalWhileExternal] = useState<boolean>(false);
+
+  // Real experiment benchmark runs (15/25/45 trees & manual retrain results)
+  const [benchmarkRuns, setBenchmarkRuns] = useState<BenchmarkRunResult[]>([]);
+  const [isBenchmarkRunning, setIsBenchmarkRunning] = useState<boolean>(false);
+
+  const isExternalActive = activeInferenceMode === 'external' && externalModel !== null;
 
   const activeEvaluation = useMemo<ModelEvaluation>(() => {
-    if (externalModel) {
+    if (isExternalActive && externalModel) {
       return buildEvaluationFromExternalModel(externalModel, customSamples.length);
     }
     return localEvaluation;
-  }, [externalModel, localEvaluation, customSamples.length]);
+  }, [isExternalActive, externalModel, localEvaluation, customSamples.length]);
 
   const runInference = useCallback(
-    (featureVector48: number[], calOverride?: MicCalibrationSample[]): PredictionResult => {
-      const basePred = externalModel
+    (
+      featureVector48: number[],
+      calOverride?: MicCalibrationSample[],
+      modeOverride?: 'external' | 'local',
+      modelOverride?: RandomForestClassifier,
+    ): PredictionResult => {
+      const effectiveMode = modeOverride ?? activeInferenceMode;
+      const useExternal = effectiveMode === 'external' && externalModel !== null;
+      const localModelToUse = modelOverride ?? rfModel;
+      const basePred = useExternal
         ? predictWithExternalModel(externalModel.model, featureVector48)
-        : rfModel.predict(featureVector48);
+        : localModelToUse.predict(featureVector48);
       const samplesToUse = calOverride ?? micCalibrationSamples;
       return fusePredictionWithMicCalibration(basePred, featureVector48, samplesToUse);
     },
-    [externalModel, rfModel, micCalibrationSamples],
+    [activeInferenceMode, externalModel, rfModel, micCalibrationSamples],
   );
 
   // History state: initialize with real-DSP baseline logs on first launch
@@ -225,6 +242,7 @@ export default function App() {
         if (!mounted) return;
         if (res.stored) {
           setExternalModel(res.stored);
+          setActiveInferenceMode('external');
           if (res.invalidatedStaleCache) {
             pushToast(
               'info',
@@ -236,6 +254,8 @@ export default function App() {
               `Model UrbanSound8K V2 (${res.stored.model.trees.length} trees · ${(res.stored.model.test_accuracy * 100).toFixed(2)}%) dimuat dari cloud.`,
             );
           }
+        } else {
+          setActiveInferenceMode('local');
         }
       })
       .finally(() => {
@@ -531,6 +551,8 @@ export default function App() {
     }
 
     setExternalModel(res.stored);
+    setActiveInferenceMode('external');
+    setHasRetrainedLocalWhileExternal(false);
     if (dspResult && !dspResult.isSilent) {
       const basePred = predictWithExternalModel(res.stored.model, dspResult.featureVector48);
       setPrediction(fusePredictionWithMicCalibration(basePred, dspResult.featureVector48, micCalibrationSamples));
@@ -567,6 +589,8 @@ export default function App() {
 
       await saveExternalModelToIdb(stored);
       setExternalModel(stored);
+      setActiveInferenceMode('external');
+      setHasRetrainedLocalWhileExternal(false);
 
       if (dspResult && !dspResult.isSilent) {
         const basePred = predictWithExternalModel(validated.model, dspResult.featureVector48);
@@ -584,12 +608,37 @@ export default function App() {
   const handleClearExternalModel = useCallback(async () => {
     await clearExternalModelFromIdb();
     setExternalModel(null);
+    setActiveInferenceMode('local');
+    setHasRetrainedLocalWhileExternal(false);
     if (dspResult && !dspResult.isSilent) {
       const basePred = rfModel.predict(dspResult.featureVector48);
       setPrediction(fusePredictionWithMicCalibration(basePred, dspResult.featureVector48, micCalibrationSamples));
     }
     pushToast('info', 'Model JSON dilepas. Kembali menggunakan Model Lokal 48 Fitur.');
   }, [dspResult, rfModel, micCalibrationSamples, pushToast]);
+
+  const handleSwitchInferenceMode = useCallback(
+    (nextMode: 'external' | 'local') => {
+      if (nextMode === 'external' && !externalModel) {
+        pushToast('info', 'Model UrbanSound8K V2 Cloud/JSON belum tersedia.');
+        return;
+      }
+      setActiveInferenceMode(nextMode);
+      if (nextMode === 'local') {
+        setHasRetrainedLocalWhileExternal(false);
+      }
+      if (dspResult && !dspResult.isSilent) {
+        setPrediction(runInference(dspResult.featureVector48, micCalibrationSamples, nextMode));
+      }
+      pushToast(
+        'info',
+        nextMode === 'external'
+          ? 'Mode inferensi dialihkan ke Model UrbanSound8K V2 (Cloud/JSON).'
+          : `Mode inferensi dialihkan ke Model Lokal (${localEvaluation.nTrees} trees · 48 Fitur).`,
+      );
+    },
+    [externalModel, dspResult, micCalibrationSamples, runInference, localEvaluation.nTrees, pushToast],
+  );
 
   const handleSaveMicCalibration = useCallback(
     (verifiedLabel: string) => {
@@ -633,35 +682,127 @@ export default function App() {
 
   const handleRetrainModel = useCallback(() => {
     setIsRetraining(true);
-    setTimeout(async () => {
+    setTimeout(() => {
       const baseline = getBaselineDataset();
       const combined = [...baseline, ...customSamples];
+      const t0 = performance.now();
       const { model, evaluation: nextEval } = trainAndEvaluateRandomForest(combined, {
         nTrees,
         maxDepth: 8,
         trainRatio,
         seed: 2026 + customSamples.length,
       });
+      const elapsedMs = Number((performance.now() - t0).toFixed(1));
+
       setRfModel(model);
       setLocalEvaluation(nextEval);
       setPendingRetrainCount(0);
 
-      if (externalModel) {
-        await clearExternalModelFromIdb();
-        setExternalModel(null);
-      }
+      const splitPct = `${Math.round(trainRatio * 100)}/${Math.round((1 - trainRatio) * 100)}`;
+      const manualRow: BenchmarkRunResult = {
+        id: `manual-${nTrees}-${splitPct}`,
+        label: `RF Lokal Manual (${nTrees} trees, ${splitPct})`,
+        source: 'manual_local',
+        featureCount: nextEval.featureCount,
+        splitLabel: `Hold-Out ${splitPct}`,
+        nTrees,
+        trainCount: nextEval.trainCount,
+        testCount: nextEval.testCount,
+        accuracy: nextEval.accuracy,
+        macroPrecision: nextEval.macroPrecision,
+        macroRecall: nextEval.macroRecall,
+        macroF1: nextEval.macroF1,
+        durationMs: elapsedMs,
+        ranAt: new Date().toISOString(),
+      };
+      setBenchmarkRuns((prev) => {
+        const filtered = prev.filter((item) => item.id !== manualRow.id);
+        return [...filtered, manualRow];
+      });
 
-      if (dspResult && !dspResult.isSilent) {
-        setPrediction(model.predict(dspResult.featureVector48));
+      const keepingCloudActive = externalModel !== null && activeInferenceMode === 'external';
+      if (keepingCloudActive) {
+        // Keep Cloud V2 intact & active; notify user explicitly so they can switch if desired
+        setHasRetrainedLocalWhileExternal(true);
+        pushToast(
+          'info',
+          `Model Lokal (${nTrees} trees · ${(nextEval.accuracy * 100).toFixed(2)}% · ${elapsedMs} ms) selesai dilatih. Inferensi aktif masih UrbanSound8K V2 Cloud.`,
+        );
+      } else {
+        setHasRetrainedLocalWhileExternal(false);
+        if (dspResult && !dspResult.isSilent) {
+          setPrediction(runInference(dspResult.featureVector48, micCalibrationSamples, 'local', model));
+        }
+        pushToast(
+          'success',
+          `Model Lokal (${nTrees} trees, 48 Fitur) dilatih ulang: Akurasi ${(nextEval.accuracy * 100).toFixed(2)}% (${elapsedMs} ms).`,
+        );
       }
 
       setIsRetraining(false);
+    }, 30);
+  }, [
+    customSamples,
+    nTrees,
+    trainRatio,
+    externalModel,
+    activeInferenceMode,
+    dspResult,
+    micCalibrationSamples,
+    runInference,
+    pushToast,
+  ]);
+
+  const handleRunParameterBenchmark = useCallback(() => {
+    setIsBenchmarkRunning(true);
+    setTimeout(() => {
+      const baseline = getBaselineDataset();
+      const combined = [...baseline, ...customSamples];
+      const configs: Array<{ id: string; label: string; nTrees: number; trainRatio: number; splitLabel: string }> = [
+        { id: 'bench-15-80-20', label: 'RF Lokal (15 trees, 80/20)', nTrees: 15, trainRatio: 0.8, splitLabel: 'Hold-Out 80/20' },
+        { id: 'bench-25-80-20', label: 'RF Lokal (25 trees, 80/20)', nTrees: 25, trainRatio: 0.8, splitLabel: 'Hold-Out 80/20' },
+        { id: 'bench-45-80-20', label: 'RF Lokal (45 trees, 80/20)', nTrees: 45, trainRatio: 0.8, splitLabel: 'Hold-Out 80/20' },
+        { id: 'bench-25-70-30', label: 'RF Lokal (25 trees, 70/30)', nTrees: 25, trainRatio: 0.7, splitLabel: 'Hold-Out 70/30' },
+      ];
+
+      const results: BenchmarkRunResult[] = configs.map((cfg) => {
+        const t0 = performance.now();
+        const { evaluation: ev } = trainAndEvaluateRandomForest(combined, {
+          nTrees: cfg.nTrees,
+          maxDepth: 8,
+          trainRatio: cfg.trainRatio,
+          seed: 2026 + customSamples.length,
+        });
+        const elapsedMs = Number((performance.now() - t0).toFixed(1));
+        return {
+          id: cfg.id,
+          label: cfg.label,
+          source: 'benchmark',
+          featureCount: ev.featureCount,
+          splitLabel: cfg.splitLabel,
+          nTrees: cfg.nTrees,
+          trainCount: ev.trainCount,
+          testCount: ev.testCount,
+          accuracy: ev.accuracy,
+          macroPrecision: ev.macroPrecision,
+          macroRecall: ev.macroRecall,
+          macroF1: ev.macroF1,
+          durationMs: elapsedMs,
+          ranAt: new Date().toISOString(),
+        };
+      });
+
+      setBenchmarkRuns((prev) => {
+        const manualOnly = prev.filter((item) => item.source === 'manual_local');
+        return [...results, ...manualOnly];
+      });
+      setIsBenchmarkRunning(false);
       pushToast(
         'success',
-        `Model Lokal (${nTrees} trees, 48 Fitur) dilatih ulang: Akurasi ${(nextEval.accuracy * 100).toFixed(2)}% (${nextEval.totalSamples} sampel).`,
+        `Benchmark nyata 4 konfigurasi parameter selesai pada ${combined.length} sampel (48 Fitur).`,
       );
     }, 30);
-  }, [customSamples, nTrees, trainRatio, dspResult, externalModel, pushToast]);
+  }, [customSamples, pushToast]);
 
   const handleAddCurrentSample = useCallback(
     (label: MachineClass) => {
@@ -777,7 +918,10 @@ export default function App() {
 
   const isSheetsConnected = isValidAppsScriptUrl(sheetsConfig.webAppUrl);
   const activeNavMeta = NAV_ITEMS.find((item) => item.id === activeTab) ?? NAV_ITEMS[0];
-  const activeModelBadge = formatActiveModelBadge(externalModel, localEvaluation);
+  const activeModelBadge = formatActiveModelBadge(
+    isExternalActive ? externalModel : null,
+    localEvaluation,
+  );
 
   return (
     <div className="min-h-screen flex flex-col lg:flex-row bg-[#F8FAFC] text-[#0F172A]">
@@ -837,7 +981,7 @@ export default function App() {
                     ) : (
                       <span
                         className={`tabular-mono text-[11px] font-semibold px-1.5 py-0.5 rounded-md ${
-                          externalModel
+                          isExternalActive
                             ? 'bg-[#ECFDF5] text-[#059669]'
                             : isActive
                               ? 'bg-[#4F46E5]/10 text-[#4F46E5]'
@@ -971,7 +1115,17 @@ export default function App() {
         )}
 
         {/* Main Content Viewport */}
-        <main className="flex-1 p-4 lg:p-6 max-w-[1440px] w-full mx-auto space-y-5">
+        <main className="flex-1 p-4 lg:p-6 max-w-[1440px] w-full mx-auto space-y-5 print-full-width">
+          {/* Print-Only Academic Report Header */}
+          <div className="hidden print:flex items-center justify-between border-b border-[#CBD5E1] pb-2 mb-3">
+            <div>
+              <div className="text-base font-bold text-[#0F172A]">AcousticLab — {activeNavMeta.pageTitle}</div>
+              <div className="text-[11px] text-[#475569] tabular-mono">{activeModelBadge}</div>
+            </div>
+            <div className="text-[10px] text-[#475569] tabular-mono">
+              48 Fitur FFT (V2) · 22.050 Hz Mono
+            </div>
+          </div>
           {activeTab === 'dashboard' && (
             <DashboardTab
               records={history}
@@ -1070,7 +1224,10 @@ export default function App() {
           {activeTab === 'model' && (
             <ModelEvaluationTab
               evaluation={activeEvaluation}
+              localEvaluation={localEvaluation}
               externalModel={externalModel}
+              activeInferenceMode={isExternalActive ? 'external' : 'local'}
+              hasRetrainedLocalWhileExternal={hasRetrainedLocalWhileExternal}
               activeModelBadge={activeModelBadge}
               isLoadingCloudModel={isLoadingCloudModel}
               customSamples={customSamples}
@@ -1078,11 +1235,15 @@ export default function App() {
               currentAudio={dspResult && sourceName ? { sourceName, dsp: dspResult } : null}
               nTrees={nTrees}
               trainRatio={trainRatio}
+              benchmarkRuns={benchmarkRuns}
+              isBenchmarkRunning={isBenchmarkRunning}
               onChangeNTrees={setNTrees}
               onChangeTrainRatio={setTrainRatio}
               onRefreshCloudModel={handleRefreshCloudModelV2}
               onLoadExternalModelJson={handleLoadExternalModelJson}
               onClearExternalModel={handleClearExternalModel}
+              onSwitchInferenceMode={handleSwitchInferenceMode}
+              onRunParameterBenchmark={handleRunParameterBenchmark}
               onAddCurrentSample={handleAddCurrentSample}
               onUploadTrainingFile={handleUploadTrainingFile}
               onDeleteCustomSample={(id) =>
@@ -1095,10 +1256,10 @@ export default function App() {
         </main>
 
         {/* Mandatory Academic Footer Disclaimer */}
-        <footer className="border-t border-[#E2E8F0] bg-white px-4 lg:px-7 py-3.5">
+        <footer className="border-t border-[#E2E8F0] bg-white px-4 lg:px-7 py-3.5 print-break-inside-avoid">
           <div className="max-w-[1440px] mx-auto flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2 text-[11px] text-[#64748B]">
             <p className="leading-relaxed">
-              Catatan: Sistem ini merupakan prototipe indikatif untuk pengenalan suara mesin berputar berbasis subset kelas UrbanSound8K V2 (48 Fitur FFT + Spectral Rolloff + Random Forest), bukan merupakan instrumen sertifikasi alat.
+              Prototipe indikatif untuk keperluan akademik (Matematika 3) berbasis subset kelas UrbanSound8K (evaluasi Fold-10). Bukan sertifikasi alat ukur dan tidak mengklaim diagnosis kerusakan fisik mesin.
             </p>
             <span className="tabular-mono whitespace-nowrap shrink-0">
               AcousticLab V2 · 48 Fitur DSP
